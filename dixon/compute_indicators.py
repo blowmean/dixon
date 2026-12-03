@@ -1,7 +1,8 @@
 """Compute and cache technical indicators (MA, EMA, RSI, MACD, Bollinger).
 
-ATR and Keltner channels are strategy-predicate helpers. They are computed
-from the backtest's OHLC and are not written to `indicator_cache`.
+ATR, Keltner channels, and Bollinger %B are strategy-predicate helpers. They
+are computed from the backtest's OHLC and are not written to `indicator_cache`.
+BandWidth is not one of those helpers.
 
 Formulas: see indicators/FORMULAS.md — best-effort vs Yahoo math, NOT TradingView.
 
@@ -343,6 +344,62 @@ def bollinger(
     upper = mid + num_std * std
     lower = mid - num_std * std
     return mid, upper, lower
+
+
+def percent_b(
+    close: pd.Series, window: int = 20, num_std: float = 2.0
+) -> pd.Series:
+    """Bollinger %B: (close − lower) / (upper − lower).
+
+    Bands are `bollinger` (SMA of close, population standard deviation,
+    `ddof=0`). High, low, open, and volume do not enter. Warm-up (fewer
+    than `window` closes) is NaN. A zero band width, upper == lower, is
+    undefined and stays NaN. A close on the lower band is 0. A close on
+    the upper band is 1. A close outside the bands is below 0 or above 1.
+
+    This is not BandWidth. BandWidth is (upper − lower) / mid, the width
+    of the channel, and it does not say where the close sits inside it.
+    """
+    px = pd.to_numeric(close, errors="coerce")
+    _mid, upper, lower = bollinger(px, int(window), float(num_std))
+    width = upper - lower
+    raw = (px - lower) / width
+    bad = width.isna() | (width == 0) | ~np.isfinite(raw)
+    return raw.mask(bad)
+
+
+def below_threshold_flags(values: pd.Series, threshold: float, n: int) -> pd.Series:
+    """1.0 where each of the last `n` readings is strictly below `threshold`.
+
+    A missing reading breaks the run. A reading equal to the threshold is
+    not below it, so it breaks the run too. Completed runs are 1.0.
+    Everything else is NaN. This is the operator behind `pct_b_below_n`.
+    It compares the level. It does not look at BandWidth.
+    """
+    cur = pd.to_numeric(values, errors="coerce")
+    below = cur.notna() & (cur < float(threshold))
+    hits = below.astype(float).rolling(window=int(n), min_periods=int(n)).sum()
+    done = hits == float(n)
+    out = pd.Series(np.nan, index=cur.index, dtype=float)
+    return out.mask(done, 1.0)
+
+
+def pct_b_below_flags(
+    close: pd.Series,
+    window: int,
+    num_std: float,
+    threshold: float,
+    n: int,
+) -> pd.Series:
+    """1.0 where each of the last `n` Bollinger %B readings is below `threshold`.
+
+    The run includes today. Warm-up and a zero band width are missing %B,
+    so they break the run. A %B equal to the threshold breaks it too.
+
+    This reads %B, not BandWidth. A narrow channel with the close on the
+    mid has a low BandWidth and a %B near 0.5, so this flag stays off.
+    """
+    return below_threshold_flags(percent_b(close, int(window), float(num_std)), threshold, n)
 
 
 DEFAULT_SPECS = [

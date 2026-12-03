@@ -74,6 +74,8 @@
     ["ema_lt_ema", "EMA fast < slow"],
     ["keltner_below", "Close < Keltner lower"],
     ["keltner_above", "Close > Keltner mid"],
+    ["pct_b_below_n", "%B below for N closes"],
+    ["pct_b_above", "%B above threshold"],
     ["consec_down_n", "Close down N days"],
   ];
   const PREDICATE_DEFAULTS = {
@@ -95,6 +97,8 @@
     ema_lt_ema: { fast: 9, slow: 21 },
     keltner_below: { keltner_len: 6, atr_mult: 1.3 },
     keltner_above: { keltner_len: 6, atr_mult: 1.3 },
+    pct_b_below_n: { window: 20, num_std: 2, threshold: 0.2, n: 3 },
+    pct_b_above: { window: 20, num_std: 2, threshold: 0.8 },
     consec_down_n: { n: 3 },
   };
 
@@ -974,6 +978,14 @@
     return type === "consec_down_n";
   }
 
+  function isPctBType(type) {
+    return type === "pct_b_below_n" || type === "pct_b_above";
+  }
+
+  function isPctBStreakType(type) {
+    return type === "pct_b_below_n";
+  }
+
   function formatStack(cond) {
     const op = (cond.direction || "up") === "down" ? "<" : ">";
     return (cond.windows || []).join(op);
@@ -1030,16 +1042,22 @@
           ? cond.fast
           : (isKeltnerType(cond.type)
             ? cond.keltner_len
-            : (isConsecDownType(cond.type) || isRsiStreakType(cond.type)
-              ? cond.n
-              : (isRsiType(cond.type) || isRocType(cond.type) || isWillrType(cond.type)
-                ? cond.period
-                : (isDonchianType(cond.type) || isCloseExtremeType(cond.type) || isNrType(cond.type) || cond.type === "rel_volume" ? cond.window : ""))));
+            : (isPctBType(cond.type)
+              ? cond.window
+              : (isConsecDownType(cond.type) || isRsiStreakType(cond.type)
+                ? cond.n
+                : (isRsiType(cond.type) || isRocType(cond.type) || isWillrType(cond.type)
+                  ? cond.period
+                  : (isDonchianType(cond.type) || isCloseExtremeType(cond.type) || isNrType(cond.type) || cond.type === "rel_volume" ? cond.window : "")))));
         const kValue = cond.type === "rel_volume"
           ? cond.k
-          : (isKeltnerType(cond.type) ? cond.atr_mult : "");
-        const showThreshold = isRsiType(cond.type) || isRocType(cond.type) || isWillrType(cond.type);
-        const streakPeriod = isRsiStreakType(cond.type) && cond.period != null ? cond.period : "";
+          : (isKeltnerType(cond.type)
+            ? cond.atr_mult
+            : (isPctBType(cond.type) ? cond.num_std : ""));
+        const showThreshold = isRsiType(cond.type) || isRocType(cond.type) || isWillrType(cond.type) || isPctBType(cond.type);
+        const streakPeriod = isRsiStreakType(cond.type) && cond.period != null
+          ? cond.period
+          : (isPctBStreakType(cond.type) && cond.n != null ? cond.n : "");
         row.innerHTML =
           `<select class="cond-type">${typeOpts}</select>` +
           `<select class="cond-window">${winOpts}</select>` +
@@ -1070,14 +1088,16 @@
     const isEma = isEmaType(type);
     const isKeltner = isKeltnerType(type);
     const isDown = isConsecDownType(type);
+    const isPctB = isPctBType(type);
+    const isPctBStreak = isPctBStreakType(type);
     row.querySelector(".cond-window").hidden = !conditionNeedsWindow(type);
     row.querySelector(".cond-stack").hidden = type !== "ma_stack";
-    row.querySelector(".cond-k").hidden = !(isRel || isKeltner);
-    row.querySelector(".cond-n").hidden = !(isRel || isRsi || isStreak || isWillr || isNr || isDon || isClose || isRoc || isEma || isKeltner || isDown);
-    row.querySelector(".cond-period").hidden = !isStreak;
+    row.querySelector(".cond-k").hidden = !(isRel || isKeltner || isPctB);
+    row.querySelector(".cond-n").hidden = !(isRel || isRsi || isStreak || isWillr || isNr || isDon || isClose || isRoc || isEma || isKeltner || isDown || isPctB);
+    row.querySelector(".cond-period").hidden = !(isStreak || isPctBStreak);
     row.querySelector(".cond-slow").hidden = !isEma;
     const threshold = row.querySelector(".cond-threshold");
-    threshold.hidden = !(isRsi || isRoc || isWillr);
+    threshold.hidden = !(isRsi || isRoc || isWillr || isPctB);
     if (isRoc) {
       threshold.min = "-100";
       threshold.max = "10000";
@@ -1090,6 +1110,12 @@
       threshold.step = "0.1";
       threshold.placeholder = "threshold";
       threshold.title = "Williams %R threshold, inclusive ≤ or ≥, from −100 (close at the N-bar low) to 0 (close at the N-bar high). The public lines are −95 and −5.";
+    } else if (isPctB) {
+      threshold.min = "-100";
+      threshold.max = "100";
+      threshold.step = "0.01";
+      threshold.placeholder = "%B";
+      threshold.title = "Bollinger %B line. The compare is strict. Public entry is below 0.2 for 3 closes. Public exit is above 0.8. A print equal to the line does not fire. This is not BandWidth.";
     } else {
       threshold.min = "0";
       threshold.max = "100";
@@ -1099,6 +1125,7 @@
     }
     const n = row.querySelector(".cond-n");
     if (isRel) n.placeholder = "N";
+    else if (isPctB) n.placeholder = "BB";
     else if (isStreak || isWillr || isNr || isDown) n.placeholder = "N";
     else if (isRsi || isRoc) n.placeholder = "period";
     else if (type === "donchian_high") n.placeholder = "N";
@@ -1111,10 +1138,24 @@
       mult.placeholder = "mult";
       mult.title = "ATR multiplier. Bands are the EMA of typical price ± Wilder ATR × this. Public default is 1.3. Not a standard-deviation multiple.";
       mult.max = "100";
+    } else if (isPctB) {
+      mult.placeholder = "σ";
+      mult.title = "Bollinger standard-deviation multiple. Public default is 2. Bands are the SMA of close ± this many population standard deviations. Not an ATR multiplier and not BandWidth.";
+      mult.max = "100";
     } else {
       mult.placeholder = "k";
       mult.title = "Volume multiple k";
       mult.removeAttribute("max");
+    }
+    const periodInput = row.querySelector(".cond-period");
+    if (isPctBStreak) {
+      periodInput.max = "500";
+      periodInput.placeholder = "N";
+      periodInput.title = "Consecutive closes N. Each of those closes has Bollinger %B strictly below the threshold. N=3 is the public Connors entry. An equal %B breaks the run. Not BandWidth.";
+    } else {
+      periodInput.max = "250";
+      periodInput.placeholder = "period";
+      periodInput.title = "Wilder RSI period. 14 is the chart RSI. This is not a z-score window.";
     }
     if (isEma) n.title = "Fast EMA span";
     else if (isNr) n.title = "Narrow-range N. Today's high minus low equals the minimum of the last N bars, including today. 7 is NR7. Ties count. A zero range does not fire. This is not true range.";
@@ -1125,6 +1166,8 @@
       n.title = "Consecutive bars N. Each bar's RSI is strictly below (falling) or above (rising) the previous RSI. An equal RSI breaks the streak. Not a z-score.";
     } else if (isKeltner) {
       n.title = "Keltner length. EMA of typical price (high+low+close)/3 and Wilder ATR both use this. Public default is 6.";
+    } else if (isPctB) {
+      n.title = "Bollinger window. Public default is 20. Population standard deviation of close, the same bands as the chart. Not an SMA-menu window and not BandWidth.";
     } else n.title = "Lookback N, RSI period, or ROC period";
     if (!fillDefaults) return;
     const defaults = PREDICATE_DEFAULTS[type];
@@ -1140,6 +1183,12 @@
     if (defaults.slow != null) row.querySelector(".cond-slow").value = defaults.slow;
     if (defaults.keltner_len != null) n.value = defaults.keltner_len;
     if (defaults.atr_mult != null) row.querySelector(".cond-k").value = defaults.atr_mult;
+    if (isPctBType(type)) {
+      if (defaults.window != null) n.value = defaults.window;
+      if (defaults.num_std != null) row.querySelector(".cond-k").value = defaults.num_std;
+      if (defaults.threshold != null) row.querySelector(".cond-threshold").value = defaults.threshold;
+      if (isPctBStreakType(type) && defaults.n != null) row.querySelector(".cond-period").value = defaults.n;
+    }
     if (isConsecDownType(type) && defaults.n != null) n.value = defaults.n;
   }
 
@@ -1224,6 +1273,21 @@
             type,
             keltner_len: readRequiredInt(row.querySelector(".cond-n"), which + " length"),
             atr_mult: readRequiredNumber(row.querySelector(".cond-k"), which + " ATR multiplier"),
+          });
+        } else if (isPctBStreakType(type)) {
+          conditions.push({
+            type,
+            window: readRequiredInt(row.querySelector(".cond-n"), "Bollinger window"),
+            num_std: readRequiredNumber(row.querySelector(".cond-k"), "Bollinger standard deviations"),
+            threshold: readRequiredNumber(row.querySelector(".cond-threshold"), "%B threshold"),
+            n: readRequiredInt(row.querySelector(".cond-period"), "%B streak N"),
+          });
+        } else if (isPctBType(type)) {
+          conditions.push({
+            type,
+            window: readRequiredInt(row.querySelector(".cond-n"), "Bollinger window"),
+            num_std: readRequiredNumber(row.querySelector(".cond-k"), "Bollinger standard deviations"),
+            threshold: readRequiredNumber(row.querySelector(".cond-threshold"), "%B threshold"),
           });
         } else if (isConsecDownType(type)) {
           conditions.push({
@@ -1444,6 +1508,24 @@
       rules: {
         long: { logic: "AND", conditions: [{ type: "keltner_below", keltner_len: 10, atr_mult: 2.0 }] },
         flat: { logic: "OR", conditions: [{ type: "keltner_above", keltner_len: 10, atr_mult: 2.0 }] },
+        short: { logic: "AND", conditions: [] },
+      },
+    },
+    {
+      id: "connorsPctB",
+      label: "Connors %B",
+      description:
+        "Connors %B. Long when the close is above SMA(200) and %B of Bollinger Bands(20, 2σ) is below 0.2 for 3 consecutive closes. Exit when %B is above 0.8. The compares are strict: a print of exactly 0.2 does not count toward the streak, and exactly 0.8 does not exit. %B is (close − lower band) / (upper band − lower band). Signal on the close, fill at the next open. No short and no trailing stop. SMA(200) only filters entries. This is %B, not BandWidth, and not the parked S1-K6 squeeze.",
+      filled: "Connors %B filled (SMA200 and %B(20, 2) below 0.2 for 3 closes; exit when %B is above 0.8). Save to keep it.",
+      rules: {
+        long: {
+          logic: "AND",
+          conditions: [
+            { type: "price_gt_ma", window: 200 },
+            { type: "pct_b_below_n", window: 20, num_std: 2, threshold: 0.2, n: 3 },
+          ],
+        },
+        flat: { logic: "OR", conditions: [{ type: "pct_b_above", window: 20, num_std: 2, threshold: 0.8 }] },
         short: { logic: "AND", conditions: [] },
       },
     },

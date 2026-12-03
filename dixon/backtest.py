@@ -43,6 +43,8 @@ from dixon.compute_indicators import (
     indicator_map,
     keltner_channels,
     load_ohlc,
+    pct_b_below_flags,
+    percent_b,
     prior_high,
     prior_low,
     rolling_range_min,
@@ -356,6 +358,27 @@ def run_backtest(
             key = (length, mult)
             keltner_lower_maps[key] = series_by_date(bars["bar_date"], lower_s)
             keltner_mid_maps[key] = series_by_date(bars["bar_date"], mid_s)
+    # Bollinger %B on the close. Same population bands as `bollinger`
+    # (SMA, ddof=0). Not BandWidth, and not written to indicator_cache.
+    # Full history, so a window that starts after warm-up still sees the
+    # SMA and the standard deviation seeded from earlier bars.
+    pct_b_pairs = [(int(window), float(num_std)) for window, num_std in reqs["pct_b"]]
+    pct_b_below_keys = [
+        (int(window), float(num_std), float(threshold), int(n))
+        for window, num_std, threshold, n in reqs["pct_b_below"]
+    ]
+    pct_b_maps: dict[tuple[int, float], dict] = {}
+    pct_b_below_maps: dict[tuple[int, float, float, int], dict] = {}
+    if not bars.empty:
+        for window, num_std in pct_b_pairs:
+            pct_b_maps[(window, num_std)] = series_by_date(
+                bars["bar_date"], percent_b(bars["close"], window, num_std)
+            )
+        for window, num_std, threshold, n in pct_b_below_keys:
+            pct_b_below_maps[(window, num_std, threshold, n)] = series_by_date(
+                bars["bar_date"],
+                pct_b_below_flags(bars["close"], window, num_std, threshold, n),
+            )
     # Same Wilder RSI as RSI_{period} (`rsi_wilder`). The flag is the slope
     # run, not a z-score of that level. Full history, so a window that starts
     # after warm-up still sees streaks seeded from earlier bars.
@@ -487,6 +510,12 @@ def run_backtest(
                     },
                     keltner_mid={
                         pair: keltner_mid_maps[pair].get(bar_date) for pair in keltner_pairs
+                    },
+                    pct_b={
+                        pair: pct_b_maps[pair].get(bar_date) for pair in pct_b_pairs
+                    },
+                    pct_b_below={
+                        key: pct_b_below_maps[key].get(bar_date) for key in pct_b_below_keys
                     },
                 ),
                 book.side_of(symbol),
