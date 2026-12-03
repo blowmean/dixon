@@ -115,6 +115,24 @@ Cached names: `BB_MID_20_2`, `BB_UPPER_20_2`, `BB_LOWER_20_2`.
 
 Keltner channels are not these bands. They are an EMA of typical price ± Wilder ATR, evaluated as strategy predicates (`keltner_below` / `keltner_above`). They are not written to `indicator_cache`, and they do not use `%B` or BandWidth.
 
+### Bollinger %B — not cached
+
+\[
+\%B_t = \frac{C_t - \mathrm{Lower}_t}{\mathrm{Upper}_t - \mathrm{Lower}_t}
+\]
+
+on the same population bands (`ddof=0`). A close on the lower band is 0. A close on the upper band is 1. A close outside the bands is below 0 or above 1. Warm-up is missing. A zero width (\(\mathrm{Upper}_t = \mathrm{Lower}_t\)) is undefined, not 0.
+
+This is not BandWidth. BandWidth is the width of the channel, not the close's place in it:
+
+\[
+\mathrm{BandWidth}_t = \frac{\mathrm{Upper}_t - \mathrm{Lower}_t}{\mathrm{Mid}_t}
+\]
+
+For these 2σ bands that is \(4\sigma_t / \mathrm{Mid}_t\). A tight tape with the close on the mid has a small BandWidth and \(\%B \approx 0.5\). A close through the lower band has \(\%B < 0\) even when the bands are wide. BandWidth is not a strategy condition and it is not written to `indicator_cache`.
+
+S1-K6 (parked, not implemented) is the BandWidth squeeze: BandWidth at its minimum over the last 120 bars. That test does not ask where the close sits. Connors %B does not use it.
+
 ---
 
 ## Weekly / monthly bar rollup (for QA of W/M consistency)
@@ -360,6 +378,23 @@ That seed is the SMA of the first \(n\) true ranges, then Wilder's RMA (TradingV
 - The public pattern is `keltner_below` on `long` and `keltner_above` on `flat`, both with length **6** and multiplier **1.3**. Short is empty. No `trail_pct`. The fill is the next bar's open. A secondary length-10 / multiplier-2.0 preset is not the public default.
 - These knobs are not fitted on the overnight Top-50 board. Grid `s1-board-v1` does not grow a Keltner cell.
 
+### Connors %B — `pct_b_below_n` / `pct_b_above`
+
+Same population Bollinger bands as `BB_*_20_2` (`bollinger`: SMA of close, `ddof=0`). The signal bar's close is inside the window. High, low, open, and volume do not enter. The series is not written to `indicator_cache`.
+
+\[
+\%B_t = \frac{C_t - \mathrm{Lower}_t}{\mathrm{Upper}_t - \mathrm{Lower}_t}
+\]
+
+- `pct_b_below_n`: each of the last \(n\) readings satisfies \(\%B < \mathrm{threshold}\). Defaults: window **20**, `num_std` **2**, threshold **0.2**, \(n\) **3**. The run includes today. A reading equal to the threshold is not below it, so that bar breaks the run. A missing reading (warm-up, or upper = lower) breaks it too.
+- `pct_b_above`: \(\%B_t > \mathrm{threshold}\). Defaults: window **20**, `num_std` **2**, threshold **0.8**. A reading equal to the line is false.
+- Window is an integer from 1 to 500. It is not an SMA-menu window, so 19 is valid. `num_std` is greater than 0 and at most 100. The threshold is a number from −100 to 100, on the %B scale, not a percent return and not a BandWidth.
+- The same bar cannot both complete a below-0.2 streak and print above 0.8, because the streak includes today's reading.
+
+The public pattern is `price_gt_ma` window **200** AND `pct_b_below_n` (20, 2, 0.2, 3) on `long`, and `pct_b_above` (20, 2, 0.8) on `flat`. Short is empty. No `trail_pct`. The fill is the next bar's open. The average only gates entries: an open long is held if price later closes at or below SMA(200), until %B is above 0.8. A close above SMA(5) does not exit. That SMA(5) flat belongs to the Connors RSI(2) preset, not this one.
+
+This is not BandWidth and not the parked S1-K6 squeeze. BandWidth is \((\mathrm{Upper}-\mathrm{Lower})/\mathrm{Mid}\). S1-K6 would be true when that width equals the minimum BandWidth of the last 120 bars. A squeeze can print while %B sits near 0.5, and three closes under the lower band can print while BandWidth is wide. Neither BandWidth nor that squeeze is a condition type. Grid `s1-board-v1` does not grow a cell for this pattern. The overnight SPY/QQQ book is unchanged.
+
 ### Trailing stop — `trail_pct`
 
 Optional number on the rules object, not a condition. Percent points: `5` means 5%. Omit or null to disable.
@@ -369,7 +404,7 @@ While a position is open, track the extreme since the fill (the entry price, the
 - Long: peak \(P_t = \max(P_{t-1}, H_t)\). Exit signal when \(C_t \le P_t \times (1 - \mathrm{trail\_pct}/100)\).
 - Short: trough \(T_t = \min(T_{t-1}, L_t)\). Exit signal when \(C_t \ge T_t \times (1 + \mathrm{trail\_pct}/100)\).
 
-The breach forces flat even when the held side's entry predicate is still true. An opposite-side signal on that same close reverses instead. The fill is the next stored bar's open (`exit_reason` `trail`); the exit price is that open, not the stop level. A breach on the last in-range bar does not flatten. The ROC(7) public pattern uses `trail_pct` 5. US/HK cost defaults are unchanged. Williams %R, NR7, and Keltner do not set it. The overnight consecutive-down book does not use it either.
+The breach forces flat even when the held side's entry predicate is still true. An opposite-side signal on that same close reverses instead. The fill is the next stored bar's open (`exit_reason` `trail`); the exit price is that open, not the stop level. A breach on the last in-range bar does not flatten. The ROC(7) public pattern uses `trail_pct` 5. US/HK cost defaults are unchanged. Williams %R, NR7, Keltner, and Connors %B do not set it. The overnight consecutive-down book does not use it either.
 
 ### Consecutive down closes — `consec_down_n` (overnight book)
 
@@ -386,7 +421,7 @@ Closes only. High, low, open, and volume do not enter. `n` counts **strict steps
 - This predicate is the overnight book, not a next-open signal. Rules carry `"book": "overnight"`. The long side is this condition alone. Flat and short are empty. There is no `trail_pct`.
 - Fill: buy \(C_t\) on the bar the run completes. Sell the next stored bar's open. A run that completes on the last in-range bar does not open, because there is no next open.
 - Universe: daily **SPY** and **QQQ** only. The Top-50 grid `s1-board-v1` does not include this cell. US v1.2 cost defaults apply when overrides are omitted.
-- The same operator is not `rsi_falling_n` (that is the slope of Wilder RSI), not `close_lowest` (that is a window extreme), not Williams %R, not NR7, and not Keltner. Those three stay on the next-open book.
+- The same operator is not `rsi_falling_n` (that is the slope of Wilder RSI), not `close_lowest` (that is a window extreme), not Williams %R, not NR7, not Keltner, and not Connors %B. Those stay on the next-open book.
 
 ---
 
