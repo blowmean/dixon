@@ -55,6 +55,17 @@ Condition types:
                                the mean-reversion exit. Same length and
                                multiplier cannot be both below the lower band
                                and above the mid.
+  pct_b_below_n                Bollinger %B strictly below `threshold` on each
+                               of the last `n` closes (default window 20,
+                               num_std 2, threshold 0.2, n 3). %B is
+                               (close − lower) / (upper − lower) on the
+                               population bands. A reading equal to the line
+                               breaks the run. Zero band width is false.
+                               Not BandWidth and not the parked S1-K6 squeeze.
+  pct_b_above                  Bollinger %B strictly above `threshold` on this
+                               close (default window 20, num_std 2, threshold
+                               0.8). A reading equal to the line is false.
+                               Not BandWidth.
 
 Optional top-level `trail_pct` (percent points, not a fraction): while a
 position is open, a close that has retraced that percent from the peak high
@@ -121,12 +132,24 @@ the mid. The length and multiplier are caller knobs. They are not fitted on
 the overnight Top-50 board, and `s1-board-v1` does not include this pattern.
 Williams %R, NR7, and Keltner all fill at the next open.
 
+Connors %B is long when close > SMA(200) and `pct_b_below_n` is true, and
+flat when `pct_b_above` is true. The public pattern uses Bollinger(20, 2):
+%B strictly below 0.2 for 3 consecutive closes, and the exit is %B strictly
+above 0.8. The SMA(200) gate only filters entries. An open long is held when
+price later closes at or below that average, and it is held while %B is at
+or below 0.8, including a close that is already above SMA(5). There is no
+short and no trail. The signal is the completed bar and the fill is the next
+open. %B is where the close sits in the band. BandWidth is
+(upper − lower) / mid, the width itself, and it is not a condition. The
+parked S1-K6 squeeze (BandWidth at a 120-bar low) is not this pattern and
+is not implemented. The overnight Top-50 grid does not include it.
+
 `consec_down_n` is not a next-open predicate. It is the overnight book:
 each of the last N closes is strictly below the prior close (default N=3).
 The book buys that close and sells the next open. It is long-only, has no
 flat rule and no trail, and is rejected on any other shape so the fill
 cannot be reused by RSI, relative volume, Donchian, Williams %R, NR7,
-Keltner, or the other next-open rules. The symbol check (SPY and QQQ,
+Keltner, Connors %B, or the other next-open rules. The symbol check (SPY and QQQ,
 daily) lives with the backtest.
 """
 
@@ -177,6 +200,17 @@ EMA_SLOW_DEFAULT = 21
 # multiple. Not fitted on the Top-50 board; s1-board-v1 does not use it.
 KELTNER_LEN_DEFAULT = 6
 KELTNER_ATR_MULT_DEFAULT = 1.3
+# Public Connors %B. Bands are Bollinger(20, 2σ): SMA of close ± population
+# std. %B = (close − lower) / (upper − lower). The entry streak is strict
+# (below 0.2 for 3 closes). The exit is strict (above 0.8). Not BandWidth,
+# which is (upper − lower) / mid, and not the parked S1-K6 squeeze.
+PCT_B_WINDOW_DEFAULT = 20
+PCT_B_NUM_STD_DEFAULT = 2.0
+PCT_B_BELOW_THRESHOLD_DEFAULT = 0.2
+PCT_B_ABOVE_THRESHOLD_DEFAULT = 0.8
+PCT_B_N_DEFAULT = 3
+PCT_B_THRESHOLD_MIN = -100.0
+PCT_B_THRESHOLD_MAX = 100.0
 # Public overnight book. N counts strict down closes (3 means
 # close_t < close_{t-1} < close_{t-2} < close_{t-3}). The fill is not
 # the next-open path: buy this close, sell the next open. SPY and QQQ only.
@@ -217,6 +251,8 @@ _TYPES = _WINDOWED | {
     "ema_lt_ema",
     "keltner_below",
     "keltner_above",
+    "pct_b_below_n",
+    "pct_b_above",
     "consec_down_n",
 }
 _SIDES = ("long", "flat", "short")
@@ -445,6 +481,52 @@ def validate_rules(rules: Any) -> dict[str, Any]:
                     _ATR_MULT_MAX,
                     lo_exclusive=True,
                 )
+            elif ctype == "pct_b_below_n":
+                item["window"] = _as_int_in(
+                    _present(cond, "window", PCT_B_WINDOW_DEFAULT),
+                    f"{side} pct_b_below_n window",
+                    _LOOKBACK_MIN,
+                    _LOOKBACK_MAX,
+                )
+                item["num_std"] = _as_float_in(
+                    _present(cond, "num_std", PCT_B_NUM_STD_DEFAULT),
+                    f"{side} pct_b_below_n num_std",
+                    0.0,
+                    _ATR_MULT_MAX,
+                    lo_exclusive=True,
+                )
+                item["threshold"] = _as_float_in(
+                    _present(cond, "threshold", PCT_B_BELOW_THRESHOLD_DEFAULT),
+                    f"{side} pct_b_below_n threshold",
+                    PCT_B_THRESHOLD_MIN,
+                    PCT_B_THRESHOLD_MAX,
+                )
+                item["n"] = _as_int_in(
+                    _present(cond, "n", PCT_B_N_DEFAULT),
+                    f"{side} pct_b_below_n n",
+                    _LOOKBACK_MIN,
+                    _LOOKBACK_MAX,
+                )
+            elif ctype == "pct_b_above":
+                item["window"] = _as_int_in(
+                    _present(cond, "window", PCT_B_WINDOW_DEFAULT),
+                    f"{side} pct_b_above window",
+                    _LOOKBACK_MIN,
+                    _LOOKBACK_MAX,
+                )
+                item["num_std"] = _as_float_in(
+                    _present(cond, "num_std", PCT_B_NUM_STD_DEFAULT),
+                    f"{side} pct_b_above num_std",
+                    0.0,
+                    _ATR_MULT_MAX,
+                    lo_exclusive=True,
+                )
+                item["threshold"] = _as_float_in(
+                    _present(cond, "threshold", PCT_B_ABOVE_THRESHOLD_DEFAULT),
+                    f"{side} pct_b_above threshold",
+                    PCT_B_THRESHOLD_MIN,
+                    PCT_B_THRESHOLD_MAX,
+                )
             elif ctype == "consec_down_n":
                 item["n"] = _as_int_in(
                     _present(cond, "n", CONSEC_DOWN_N_DEFAULT),
@@ -539,7 +621,7 @@ def overnight_consec_down_rules(n: int = CONSEC_DOWN_N_DEFAULT) -> dict[str, Any
 
 
 def windows_used(rules: dict[str, Any]) -> list[int]:
-    """Price-SMA windows. Volume, Donchian, close-extreme, RSI-slope, Williams %R, narrow-range, and Keltner lengths are not."""
+    """Price-SMA windows. Volume, Donchian, close-extreme, RSI-slope, Williams %R, narrow-range, Keltner, and Bollinger %B lengths are not."""
     found: set[int] = set()
     for side in _SIDES:
         for cond in rules.get(side, {}).get("conditions", []):
@@ -567,6 +649,8 @@ def signal_requirements(rules: dict[str, Any]) -> dict[str, Any]:
     roc: set[int] = set()
     ema: set[int] = set()
     keltner: set[tuple[int, float]] = set()
+    pct_b: set[tuple[int, float]] = set()
+    pct_b_below: set[tuple[int, float, float, int]] = set()
     consec_down: set[int] = set()
     needs_spike = False
     for side in _SIDES:
@@ -599,6 +683,17 @@ def signal_requirements(rules: dict[str, Any]) -> dict[str, Any]:
                 ema.add(int(cond["slow"]))
             elif ctype in {"keltner_below", "keltner_above"}:
                 keltner.add((int(cond["keltner_len"]), float(cond["atr_mult"])))
+            elif ctype == "pct_b_below_n":
+                pct_b_below.add(
+                    (
+                        int(cond["window"]),
+                        float(cond["num_std"]),
+                        float(cond["threshold"]),
+                        int(cond["n"]),
+                    )
+                )
+            elif ctype == "pct_b_above":
+                pct_b.add((int(cond["window"]), float(cond["num_std"])))
             elif ctype == "consec_down_n":
                 consec_down.add(int(cond["n"]))
             elif ctype == "top50_spike":
@@ -617,6 +712,11 @@ def signal_requirements(rules: dict[str, Any]) -> dict[str, Any]:
         "roc_periods": sorted(roc),
         "ema_spans": sorted(ema),
         "keltner": [[length, mult] for length, mult in sorted(keltner)],
+        "pct_b": [[window, num_std] for window, num_std in sorted(pct_b)],
+        "pct_b_below": [
+            [window, num_std, threshold, n]
+            for window, num_std, threshold, n in sorted(pct_b_below)
+        ],
         "consec_down": sorted(consec_down),
         "needs_spike": needs_spike,
     }
@@ -652,6 +752,11 @@ class SignalView:
     # (keltner_len, atr_mult) → lower band, and the EMA of typical price.
     keltner_lower: dict[tuple[int, float], float | None] = field(default_factory=dict)
     keltner_mid: dict[tuple[int, float], float | None] = field(default_factory=dict)
+    # (window, num_std) → Bollinger %B. None on warm-up and on a zero width.
+    pct_b: dict[tuple[int, float], float | None] = field(default_factory=dict)
+    # (window, num_std, threshold, n) → 1.0 when each of the last n %B
+    # readings was strictly below threshold. Not a BandWidth flag.
+    pct_b_below: dict[tuple[int, float, float, int], float | None] = field(default_factory=dict)
     # n → 1.0 when each of the last n closes was strictly below the prior close.
     consec_down: dict[int, float | None] = field(default_factory=dict)
 
@@ -753,6 +858,21 @@ def condition_true(cond: dict[str, Any], view: SignalView) -> bool:
             and _finite(level)
             and float(view.close) > float(level)
         )
+    if ctype == "pct_b_below_n":
+        key = (
+            int(cond["window"]),
+            float(cond["num_std"]),
+            float(cond["threshold"]),
+            int(cond["n"]),
+        )
+        flag = view.pct_b_below.get(key)
+        return flag is not None and flag == 1.0
+    if ctype == "pct_b_above":
+        value = view.pct_b.get((int(cond["window"]), float(cond["num_std"])))
+        if value is None or not _finite(value):
+            return False
+        # Strict. A %B that lands on the line does not exit.
+        return float(value) > float(cond["threshold"])
     if ctype == "consec_down_n":
         flag = view.consec_down.get(int(cond["n"]))
         return flag is not None and flag == 1.0
