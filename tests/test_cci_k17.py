@@ -130,15 +130,16 @@ def _with_volume(rows, volume=1_000_000):
 
 
 def public_closes():
-    """Warm-up oscillation, one steep drop that drives CCI(10) below −100, then recovery.
+    """Warm-up oscillation, one sharp dip that drives CCI(10) below −100, then recovery.
 
-    The 40 warm-up bars oscillate gently so CCI stays defined and near 0. The
-    steep decline then drives CCI through −100 exactly once; the recovery
-    returns it above −100 so the 5-bar fixed hold exits without re-entering.
+    The 40 warm-up bars oscillate gently (100 ± 0.5) so CCI stays defined and
+    near ±67, never near −100. A single deep bar (99 → 60) drives CCI(10)
+    below −100 for exactly three bars (40, 41, 42) and the recovery returns it
+    above −100 well before the 5-bar hold ends, so the fixed hold exits once
+    and does not re-enter.
     """
     closes = [100.0 + 0.5 * (1 if i % 2 == 0 else -1) for i in range(40)]
-    closes += [99.0, 96.0, 91.0, 84.0, 75.0, 64.0, 52.0, 40.0, 30.0, 24.0]
-    closes += [30.0, 40.0, 52.0, 63.0, 73.0, 82.0, 90.0, 96.0, 100.0, 103.0, 105.0]
+    closes += [99.0, 60.0, 85.0, 98.0, 102.0, 104.0, 105.0, 105.0, 105.0, 105.0]
     return closes
 
 
