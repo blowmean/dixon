@@ -395,6 +395,27 @@ The public pattern is `price_gt_ma` window **200** AND `pct_b_below_n` (20, 2, 0
 
 This is not BandWidth and not the parked S1-K6 squeeze. BandWidth is \((\mathrm{Upper}-\mathrm{Lower})/\mathrm{Mid}\). S1-K6 would be true when that width equals the minimum BandWidth of the last 120 bars. A squeeze can print while %B sits near 0.5, and three closes under the lower band can print while BandWidth is wide. Neither BandWidth nor that squeeze is a condition type. Grid `s1-board-v1` does not grow a cell for this pattern. The overnight SPY/QQQ book is unchanged.
 
+### CCI — `cci_lt`
+
+Lambert Commodity Channel Index on typical price. Not a cached chart series: the backtest builds it from the symbol's high, low, and close, the same way Donchian, ROC, and Williams %R are built.
+
+\[
+\mathrm{TP}_t = \frac{H_t + L_t + C_t}{3}
+\]
+
+\[
+\mathrm{CCI}(n)_t = \frac{\mathrm{TP}_t - \mathrm{SMA}_n(\mathrm{TP})_t}{0.015 \times \mathrm{MD}_t}
+\]
+
+where \(\mathrm{MD}_t = \frac{1}{n}\sum_{i=0}^{n-1}\left|\mathrm{TP}_{t-i} - \mathrm{SMA}_n(\mathrm{TP})_t\right|\) is the mean absolute deviation over the last \(n\) typical prices. The \(0.015\) constant is Lambert's scale (about 70% of readings sit inside \(\pm 100\)).
+
+- `cci_lt`: \(\mathrm{CCI}(n)_t < \mathrm{threshold}\). The compare is **strict**. A reading equal to the line is false. Defaults: \(n = 10\), threshold \(-100\). Unlike `rsi_lte` / `willr_lte`, which are inclusive.
+- \(n\) is an integer from 1 to 500. The threshold is a number (CCI is unbounded, unlike %R's \(-100\)…\(0\)). The S1-K17 chapter ships \(n = 10\) and threshold \(-100\); the filed sweep ranges (period 5–14, threshold \(-50\)…\(-150\), hold 3/5/10) stay configurable and are not swept.
+- The signal bar is inside the window. Warm-up (fewer than \(n\) finite typical prices) is missing and false. A zero mean deviation (every typical price in the window equal, a flat tape) is undefined and false.
+- This is not Williams %R and not stochastic %K. %R places the close inside the high-low range on a \(-100\)…\(0\) scale; CCI is the typical price's distance from its own average, scaled by its mean deviation, and is unbounded.
+
+The S1-K17 preset is `cci_lt` \(n = 10\) threshold \(-100\) on `long`, with `time_exit_n` 5 on the rules object. Short and flat are empty. There is no `trail_pct`. The fill is the next bar's open. **No Public preset is shipped:** the filed source is a range, not one published rule, and a fixed-hold dip-buy is not labelled an edge. Grid `s1-board-v1` does not grow a cell for this pattern.
+
 ### Trailing stop — `trail_pct`
 
 Optional number on the rules object, not a condition. Percent points: `5` means 5%. Omit or null to disable.
@@ -405,6 +426,16 @@ While a position is open, track the extreme since the fill (the entry price, the
 - Short: trough \(T_t = \min(T_{t-1}, L_t)\). Exit signal when \(C_t \ge T_t \times (1 + \mathrm{trail\_pct}/100)\).
 
 The breach forces flat even when the held side's entry predicate is still true. An opposite-side signal on that same close reverses instead. The fill is the next stored bar's open (`exit_reason` `trail`); the exit price is that open, not the stop level. A breach on the last in-range bar does not flatten. The ROC(7) public pattern uses `trail_pct` 5. US/HK cost defaults are unchanged. Williams %R, NR7, Keltner, and Connors %B do not set it. The overnight consecutive-down book does not use it either.
+
+### Fixed hold — `time_exit_n`
+
+Optional integer on the rules object, not a condition. `N` bars are held, with the entry session counting as day 1, then the position goes flat at the next open.
+
+- Entry fills at the open of session \(E\). That session is **day 1**.
+- The position is held through day \(N\) (session \(E + N - 1\)). At that close, flat is queued and the exit fills at the open of session \(E + N\) (`exit_reason` `time`).
+- Omit or null to disable. \(N\) is an integer from 1 to 500.
+- It is a top-level rule, so it fires even when the entry predicate is still true. A signal-based flat or reverse on the same close still wins.
+- The S1-K17 CCI chapter uses \(N = 5\). The overnight book rejects it, the same way it rejects a trail.
 
 ### Consecutive down closes — `consec_down_n` (overnight book)
 

@@ -38,6 +38,7 @@ import duckdb
 
 from dixon.compute_indicators import (
     bar_range,
+    cci,
     ema,
     ensure_indicators,
     indicator_map,
@@ -83,6 +84,7 @@ class Position:
     entry_commission: float
     entry_slippage: float
     extreme: float
+    bars_held: int = 0
 
     @property
     def notional(self) -> float:
@@ -407,6 +409,16 @@ def run_backtest(
         )
         for period in reqs["willr_periods"]
     } if not bars.empty else {}
+    # Lambert CCI on the full OHLC history, including each signal bar. Not a
+    # cached indicator: high and low are not on the close-only chart series.
+    # A zero mean deviation stays missing and never fires the predicate.
+    cci_maps = {
+        period: series_by_date(
+            bars["bar_date"],
+            cci(bars["high"], bars["low"], bars["close"], period),
+        )
+        for period in reqs["cci_periods"]
+    } if not bars.empty else {}
     # High−low rank. Today's range equals the min of the last N ranges,
     # including today. A zero range is excluded by the predicate. Not true
     # range, and not a cached indicator.
@@ -421,6 +433,7 @@ def run_backtest(
         else {}
     )
     trail_pct = rules.get("trail_pct")
+    time_exit_n = rules.get("time_exit_n")
 
     spikes: set[date] = set()
     if reqs["needs_spike"]:
@@ -517,18 +530,32 @@ def run_backtest(
                     pct_b_below={
                         key: pct_b_below_maps[key].get(bar_date) for key in pct_b_below_keys
                     },
+                    cci={
+                        p: cci_maps[p].get(bar_date) for p in reqs["cci_periods"]
+                    },
                 ),
                 book.side_of(symbol),
             )
             reason = "signal"
             held = book.positions.get(symbol)
-            if held is not None and trail_pct is not None:
-                held.extreme = updated_extreme(
-                    held.side, held.extreme, float(rec["high"]), float(rec["low"])
-                )
-                if trail_triggered(held.side, held.extreme, close_px, trail_pct) and pending == held.side:
-                    pending = "flat"
-                    reason = "trail"
+            if held is not None:
+                if trail_pct is not None:
+                    held.extreme = updated_extreme(
+                        held.side, held.extreme, float(rec["high"]), float(rec["low"])
+                    )
+                    if (
+                        trail_triggered(held.side, held.extreme, close_px, trail_pct)
+                        and pending == held.side
+                    ):
+                        pending = "flat"
+                        reason = "trail"
+                if time_exit_n is not None:
+                    # One more completed session. The entry session is day 1,
+                    # so the Nth close forces flat at the next open.
+                    held.bars_held += 1
+                    if held.bars_held >= time_exit_n and pending == held.side:
+                        pending = "flat"
+                        reason = "time"
             pending_reason = reason
         else:
             pending = None

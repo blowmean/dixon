@@ -66,12 +66,26 @@ Condition types:
                                close (default window 20, num_std 2, threshold
                                0.8). A reading equal to the line is false.
                                Not BandWidth.
+  cci_lt                       Lambert CCI(period) strictly below `threshold`
+                               (default period 10, threshold −100). CCI =
+                               (TP − SMA(TP, period)) / (0.015 × mean |TP −
+                               SMA(TP, period)|) on typical price. Strict: a
+                               reading equal to the line is false, unlike
+                               rsi_lte / willr_lte. A zero mean deviation is
+                               false. Not Williams %R and not stochastic %K.
 
 Optional top-level `trail_pct` (percent points, not a fraction): while a
 position is open, a close that has retraced that percent from the peak high
 (long) or trough low (short) since the fill forces flat. Omit it for no stop.
 The public ROC(7) pattern fills 5, meaning a 5% trail. The stop is not a
 condition, so it still fires when the entry predicate remains true.
+
+Optional top-level `time_exit_n` (an integer bar count): while a position is
+open, after `N` bars have been held — the entry session counting as day 1 —
+the position goes flat at the next open. Omit it for no fixed hold. It is
+not a condition, so it fires even when the entry predicate remains true.
+The S1-K17 CCI chapter is the first user (hold 5). The overnight book
+rejects it, the same way it rejects a trail.
 
 Sides are long / flat / short, each an AND or OR of conditions.
 Empty side never fires. Priority when several sides fire on the same bar:
@@ -140,9 +154,18 @@ price later closes at or below that average, and it is held while %B is at
 or below 0.8, including a close that is already above SMA(5). There is no
 short and no trail. The signal is the completed bar and the fill is the next
 open. %B is where the close sits in the band. BandWidth is
-(upper − lower) / mid, the width itself, and it is not a condition. The
-parked S1-K6 squeeze (BandWidth at a 120-bar low) is not this pattern and
+(upper − lower) / mid, the width itself, and it is not a condition. The parked S1-K6 squeeze (BandWidth at a 120-bar low) is not this pattern and
 is not implemented. The overnight Top-50 grid does not include it.
+
+Lambert CCI (S1-K17) is long when `cci_lt` is true — CCI(period) strictly
+below the threshold — and flat on `time_exit_n`: a fixed hold of N bars with
+the entry session counting as day 1, filled at the next open. The chapter
+preset is CCI(10) < −100 with a 5-bar hold. There is no short and no trail,
+and no Public preset: the filed source is a sweep range, not one published
+rule, and a fixed-hold dip-buy is not labelled an edge. The compare is
+strict, so a reading equal to −100 does not fire; RSI and Williams %R stay
+inclusive. A zero mean deviation (a flat tape) is undefined and does not
+fire. The overnight Top-50 grid does not include this pattern.
 
 `consec_down_n` is not a next-open predicate. It is the overnight book:
 each of the last N closes is strictly below the prior close (default N=3).
@@ -211,6 +234,16 @@ PCT_B_ABOVE_THRESHOLD_DEFAULT = 0.8
 PCT_B_N_DEFAULT = 3
 PCT_B_THRESHOLD_MIN = -100.0
 PCT_B_THRESHOLD_MAX = 100.0
+# Lambert CCI (S1-K17). Typical price (high+low+close)/3, 0.015 constant.
+# `cci_lt` is a STRICT compare (<), unlike rsi_lte / willr_lte (inclusive).
+# Public lock: period 10, long when CCI(10) < −100 at the close, next-open
+# fill, fixed hold 5 bars. The filed sweep ranges (period 5–14, threshold
+# −50…−150, hold 3/5/10) stay configurable and are NOT swept. A zero mean
+# deviation (a flat tape) is undefined and does not fire.
+CCI_PERIOD_DEFAULT = 10
+CCI_LT_THRESHOLD_DEFAULT = -100.0
+CCI_THRESHOLD_MIN = -10000.0
+CCI_THRESHOLD_MAX = 10000.0
 # Public overnight book. N counts strict down closes (3 means
 # close_t < close_{t-1} < close_{t-2} < close_{t-3}). The fill is not
 # the next-open path: buy this close, sell the next open. SPY and QQQ only.
@@ -253,6 +286,7 @@ _TYPES = _WINDOWED | {
     "keltner_above",
     "pct_b_below_n",
     "pct_b_above",
+    "cci_lt",
     "consec_down_n",
 }
 _SIDES = ("long", "flat", "short")
@@ -527,6 +561,19 @@ def validate_rules(rules: Any) -> dict[str, Any]:
                     PCT_B_THRESHOLD_MIN,
                     PCT_B_THRESHOLD_MAX,
                 )
+            elif ctype == "cci_lt":
+                item["period"] = _as_int_in(
+                    _present(cond, "period", CCI_PERIOD_DEFAULT),
+                    f"{side} cci_lt period",
+                    _LOOKBACK_MIN,
+                    _LOOKBACK_MAX,
+                )
+                item["threshold"] = _as_float_in(
+                    _present(cond, "threshold", CCI_LT_THRESHOLD_DEFAULT),
+                    f"{side} cci_lt threshold",
+                    CCI_THRESHOLD_MIN,
+                    CCI_THRESHOLD_MAX,
+                )
             elif ctype == "consec_down_n":
                 item["n"] = _as_int_in(
                     _present(cond, "n", CONSEC_DOWN_N_DEFAULT),
@@ -539,6 +586,9 @@ def validate_rules(rules: Any) -> dict[str, Any]:
     trail = _canonical_trail(rules)
     if trail is not None:
         out["trail_pct"] = trail
+    time_exit = _canonical_time_exit(rules)
+    if time_exit is not None:
+        out["time_exit_n"] = time_exit
     book = _canonical_book(rules, out)
     if book is not None:
         out["book"] = book
@@ -558,6 +608,24 @@ def _canonical_trail(rules: dict[str, Any]) -> float | None:
         0.0,
         TRAIL_PCT_MAX,
         lo_exclusive=True,
+    )
+
+
+def _canonical_time_exit(rules: dict[str, Any]) -> int | None:
+    """Fixed-hold bar count, or None when the exit is off.
+
+    Missing and null both mean off, so older rules stay canonical. `N` bars
+    are held with the entry session counting as day 1, then the position
+    goes flat at the next open. It is a top-level rule, not a condition, so
+    it fires even when the entry predicate is still true.
+    """
+    if "time_exit_n" not in rules or rules["time_exit_n"] is None:
+        return None
+    return _as_int_in(
+        rules["time_exit_n"],
+        "time_exit_n",
+        _LOOKBACK_MIN,
+        _LOOKBACK_MAX,
     )
 
 
@@ -585,6 +653,8 @@ def _canonical_book(rules: dict[str, Any], out: dict[str, Any]) -> str | None:
         raise ValueError("book must be overnight")
     if "trail_pct" in out:
         raise ValueError("overnight book does not take a trail")
+    if "time_exit_n" in out:
+        raise ValueError("overnight book does not take a time exit")
     long = out["long"]["conditions"]
     if (
         out["long"]["logic"] != "AND"
@@ -651,6 +721,7 @@ def signal_requirements(rules: dict[str, Any]) -> dict[str, Any]:
     keltner: set[tuple[int, float]] = set()
     pct_b: set[tuple[int, float]] = set()
     pct_b_below: set[tuple[int, float, float, int]] = set()
+    cci: set[int] = set()
     consec_down: set[int] = set()
     needs_spike = False
     for side in _SIDES:
@@ -694,6 +765,8 @@ def signal_requirements(rules: dict[str, Any]) -> dict[str, Any]:
                 )
             elif ctype == "pct_b_above":
                 pct_b.add((int(cond["window"]), float(cond["num_std"])))
+            elif ctype == "cci_lt":
+                cci.add(int(cond["period"]))
             elif ctype == "consec_down_n":
                 consec_down.add(int(cond["n"]))
             elif ctype == "top50_spike":
@@ -717,6 +790,7 @@ def signal_requirements(rules: dict[str, Any]) -> dict[str, Any]:
             [window, num_std, threshold, n]
             for window, num_std, threshold, n in sorted(pct_b_below)
         ],
+        "cci_periods": sorted(cci),
         "consec_down": sorted(consec_down),
         "needs_spike": needs_spike,
     }
@@ -757,6 +831,8 @@ class SignalView:
     # (window, num_std, threshold, n) → 1.0 when each of the last n %B
     # readings was strictly below threshold. Not a BandWidth flag.
     pct_b_below: dict[tuple[int, float, float, int], float | None] = field(default_factory=dict)
+    # period → Lambert CCI. Missing warm-up and a zero mean deviation are None.
+    cci: dict[int, float | None] = field(default_factory=dict)
     # n → 1.0 when each of the last n closes was strictly below the prior close.
     consec_down: dict[int, float | None] = field(default_factory=dict)
 
@@ -873,6 +949,12 @@ def condition_true(cond: dict[str, Any], view: SignalView) -> bool:
             return False
         # Strict. A %B that lands on the line does not exit.
         return float(value) > float(cond["threshold"])
+    if ctype == "cci_lt":
+        value = view.cci.get(int(cond["period"]))
+        if value is None or not _finite(value):
+            return False
+        # Strict. A reading equal to the line is false, unlike rsi_lte / willr_lte.
+        return float(value) < float(cond["threshold"])
     if ctype == "consec_down_n":
         flag = view.consec_down.get(int(cond["n"]))
         return flag is not None and flag == 1.0

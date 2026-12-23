@@ -76,6 +76,7 @@
     ["keltner_above", "Close > Keltner mid"],
     ["pct_b_below_n", "%B below for N closes"],
     ["pct_b_above", "%B above threshold"],
+    ["cci_lt", "CCI < threshold"],
     ["consec_down_n", "Close down N days"],
   ];
   const PREDICATE_DEFAULTS = {
@@ -99,6 +100,7 @@
     keltner_above: { keltner_len: 6, atr_mult: 1.3 },
     pct_b_below_n: { window: 20, num_std: 2, threshold: 0.2, n: 3 },
     pct_b_above: { window: 20, num_std: 2, threshold: 0.8 },
+    cci_lt: { period: 10, threshold: -100 },
     consec_down_n: { n: 3 },
   };
 
@@ -986,6 +988,10 @@
     return type === "pct_b_below_n";
   }
 
+  function isCciType(type) {
+    return type === "cci_lt";
+  }
+
   function formatStack(cond) {
     const op = (cond.direction || "up") === "down" ? "<" : ">";
     return (cond.windows || []).join(op);
@@ -1046,7 +1052,7 @@
               ? cond.window
               : (isConsecDownType(cond.type) || isRsiStreakType(cond.type)
                 ? cond.n
-                : (isRsiType(cond.type) || isRocType(cond.type) || isWillrType(cond.type)
+                : (isRsiType(cond.type) || isRocType(cond.type) || isWillrType(cond.type) || isCciType(cond.type)
                   ? cond.period
                   : (isDonchianType(cond.type) || isCloseExtremeType(cond.type) || isNrType(cond.type) || cond.type === "rel_volume" ? cond.window : "")))));
         const kValue = cond.type === "rel_volume"
@@ -1054,7 +1060,7 @@
           : (isKeltnerType(cond.type)
             ? cond.atr_mult
             : (isPctBType(cond.type) ? cond.num_std : ""));
-        const showThreshold = isRsiType(cond.type) || isRocType(cond.type) || isWillrType(cond.type) || isPctBType(cond.type);
+        const showThreshold = isRsiType(cond.type) || isRocType(cond.type) || isWillrType(cond.type) || isPctBType(cond.type) || isCciType(cond.type);
         const streakPeriod = isRsiStreakType(cond.type) && cond.period != null
           ? cond.period
           : (isPctBStreakType(cond.type) && cond.n != null ? cond.n : "");
@@ -1090,14 +1096,15 @@
     const isDown = isConsecDownType(type);
     const isPctB = isPctBType(type);
     const isPctBStreak = isPctBStreakType(type);
+    const isCci = isCciType(type);
     row.querySelector(".cond-window").hidden = !conditionNeedsWindow(type);
     row.querySelector(".cond-stack").hidden = type !== "ma_stack";
     row.querySelector(".cond-k").hidden = !(isRel || isKeltner || isPctB);
-    row.querySelector(".cond-n").hidden = !(isRel || isRsi || isStreak || isWillr || isNr || isDon || isClose || isRoc || isEma || isKeltner || isDown || isPctB);
+    row.querySelector(".cond-n").hidden = !(isRel || isRsi || isStreak || isWillr || isNr || isDon || isClose || isRoc || isEma || isKeltner || isDown || isPctB || isCci);
     row.querySelector(".cond-period").hidden = !(isStreak || isPctBStreak);
     row.querySelector(".cond-slow").hidden = !isEma;
     const threshold = row.querySelector(".cond-threshold");
-    threshold.hidden = !(isRsi || isRoc || isWillr || isPctB);
+    threshold.hidden = !(isRsi || isRoc || isWillr || isPctB || isCci);
     if (isRoc) {
       threshold.min = "-100";
       threshold.max = "10000";
@@ -1116,6 +1123,12 @@
       threshold.step = "0.01";
       threshold.placeholder = "%B";
       threshold.title = "Bollinger %B line. The compare is strict. Public entry is below 0.2 for 3 closes. Public exit is above 0.8. A print equal to the line does not fire. This is not BandWidth.";
+    } else if (isCci) {
+      threshold.min = "-10000";
+      threshold.max = "10000";
+      threshold.step = "0.1";
+      threshold.placeholder = "threshold";
+      threshold.title = "Lambert CCI threshold. The compare is strict (<): a reading equal to the line does not fire, unlike RSI or Williams %R. The S1-K17 lock is −100. CCI is unbounded. Not Williams %R and not stochastic %K.";
     } else {
       threshold.min = "0";
       threshold.max = "100";
@@ -1127,7 +1140,7 @@
     if (isRel) n.placeholder = "N";
     else if (isPctB) n.placeholder = "BB";
     else if (isStreak || isWillr || isNr || isDown) n.placeholder = "N";
-    else if (isRsi || isRoc) n.placeholder = "period";
+    else if (isRsi || isRoc || isCci) n.placeholder = "period";
     else if (type === "donchian_high") n.placeholder = "N";
     else if (type === "donchian_low") n.placeholder = "M";
     else if (isClose) n.placeholder = "N";
@@ -1168,6 +1181,8 @@
       n.title = "Keltner length. EMA of typical price (high+low+close)/3 and Wilder ATR both use this. Public default is 6.";
     } else if (isPctB) {
       n.title = "Bollinger window. Public default is 20. Population standard deviation of close, the same bands as the chart. Not an SMA-menu window and not BandWidth.";
+    } else if (isCci) {
+      n.title = "Lambert CCI period. Typical price (high+low+close)/3 versus its own N-bar average, divided by 0.015 × mean absolute deviation. The S1-K17 lock is 10. Not Williams %R and not stochastic %K.";
     } else n.title = "Lookback N, RSI period, or ROC period";
     if (!fillDefaults) return;
     const defaults = PREDICATE_DEFAULTS[type];
@@ -1289,6 +1304,12 @@
             num_std: readRequiredNumber(row.querySelector(".cond-k"), "Bollinger standard deviations"),
             threshold: readRequiredNumber(row.querySelector(".cond-threshold"), "%B threshold"),
           });
+        } else if (isCciType(type)) {
+          conditions.push({
+            type,
+            period: readRequiredInt(row.querySelector(".cond-n"), "CCI period"),
+            threshold: readRequiredNumber(row.querySelector(".cond-threshold"), "CCI threshold"),
+          });
         } else if (isConsecDownType(type)) {
           conditions.push({
             type,
@@ -1302,6 +1323,8 @@
     });
     const trail = readTrailPct();
     if (trail != null) rules.trail_pct = trail;
+    const timeExit = readTimeExitN();
+    if (timeExit != null) rules.time_exit_n = timeExit;
     // The pure N-down long is the overnight book. Mixed rules stay unmarked
     // so the server rejects them instead of filling them next-open.
     const long = rules.long.conditions;
@@ -1329,6 +1352,22 @@
 
   function setTrailPct(value) {
     const input = $("stTrailPct");
+    if (!input) return;
+    input.value = value == null || value === "" ? "" : String(value);
+  }
+
+  function readTimeExitN() {
+    const input = $("stTimeExitN");
+    if (!input) return null;
+    const raw = String(input.value == null ? "" : input.value).trim();
+    if (raw === "") return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || !Number.isInteger(n)) throw new Error("Time exit N must be a whole number");
+    return n;
+  }
+
+  function setTimeExitN(value) {
+    const input = $("stTimeExitN");
     if (!input) return;
     input.value = value == null || value === "" ? "" : String(value);
   }
@@ -1682,6 +1721,7 @@
     $("stTimeframe").value = st.timeframe;
     renderRules(st.rules);
     setTrailPct(st.rules && st.rules.trail_pct != null ? st.rules.trail_pct : "");
+    setTimeExitN(st.rules && st.rules.time_exit_n != null ? st.rules.time_exit_n : "");
     renderStrategyList();
     setHint("stStatus", `Editing ${st.name}`);
   }
@@ -1693,6 +1733,7 @@
     $("stTimeframe").value = $("timeframe").value || "daily";
     renderRules(emptyRules());
     setTrailPct("");
+    setTimeExitN("");
     renderStrategyList();
     setHint("stStatus", "New strategy");
   }
@@ -1867,6 +1908,7 @@
       if ($("stTimeframe")) $("stTimeframe").value = "daily";
       if (row.rules && $("rulesEditor")) renderRules(row.rules);
       setTrailPct(row.rules && row.rules.trail_pct != null ? row.rules.trail_pct : "");
+      setTimeExitN(row.rules && row.rules.time_exit_n != null ? row.rules.time_exit_n : "");
       if ($("btStart") && row.window_start) $("btStart").value = row.window_start;
       if ($("btEnd") && row.window_end) $("btEnd").value = row.window_end;
       renderStrategyList();
@@ -1989,6 +2031,7 @@
         renderRules(presetRules(which));
         const pattern = patternById(which);
         setTrailPct(pattern && pattern.trail_pct != null ? pattern.trail_pct : "");
+        setTimeExitN(pattern && pattern.time_exit_n != null ? pattern.time_exit_n : "");
         if (pattern && pattern.book === "overnight") {
           const sym = $("stSymbol");
           const cur = (sym && sym.value ? sym.value : "").trim().toUpperCase();
