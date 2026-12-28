@@ -170,6 +170,36 @@ def typical_price(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Serie
     return (h + lo + c) / 3.0
 
 
+def cci(high: pd.Series, low: pd.Series, close: pd.Series, period: int) -> pd.Series:
+    """Commodity Channel Index (Lambert) on typical price.
+
+    CCI = (TP − SMA(TP, n)) / (0.015 × MeanDeviation)
+
+    where TP = (high + low + close) / 3 and MeanDeviation is the rolling
+    mean of |TP − SMA(TP, n)| over the last n bars. The 0.015 constant is
+    Lambert's scale so most readings sit inside ±100.
+
+    The signal bar is inside the window. Warm-up (fewer than n finite
+    typical prices) is NaN. A zero mean deviation (every typical price in
+    the window equal) leaves the ratio undefined, so the bar stays NaN —
+    the same convention as Williams %R on a zero range and Bollinger %B
+    on a zero band width. A flat tape never fires the predicate.
+
+    Not a cached chart series: the backtest builds it from the symbol's
+    high, low, and close, the same way Donchian, ROC, and Williams %R are
+    built. This is not stochastic %K and not Williams %R.
+    """
+    period = int(period)
+    if period < 1:
+        raise ValueError("cci period must be >= 1")
+    tp = typical_price(high, low, close)
+    sma_tp = sma(tp, period)
+    mean_dev = (tp - sma_tp).abs().rolling(period, min_periods=period).mean()
+    raw = (tp - sma_tp) / (0.015 * mean_dev)
+    bad = mean_dev.isna() | (mean_dev == 0) | ~np.isfinite(raw)
+    return raw.mask(bad)
+
+
 def true_range(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Series:
     """Wilder true range.
 
